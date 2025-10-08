@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Traffic Simulation</title>
+    <!-- We'll use Tailwind CSS for easy styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+      /* A simple, clean look for the simulation area */
+      body {
+        background-color: #111827; /* Dark gray background */
+        color: #d1d5db;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        height: 100vh;
+        margin: 0;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+          Roboto, Oxygen, Ubuntu, Cantarell, "Open Sans", "Helvetica Neue",
+          sans-serif;
+      }
+      .simulation-container {
+        background-color: #1f2937;
+        border-radius: 1rem;
+        padding: 2rem;
+        box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.1),
+          0 8px 10px -6px rgb(0 0 0 / 0.1);
+        text-align: center;
+      }
+      .simulation-area {
+        position: relative;
+        width: 800px;
+        height: 600px;
+        background-color: #4b5563; /* Ground color */
+        margin: 1rem auto;
+        border-radius: 0.5rem;
+        overflow: hidden; /* Cars will disappear cleanly off-screen */
+        border: 1px solid #374151;
+      }
+      /* The roads */
+      .road {
+        position: absolute;
+        background-color: #374151; /* Asphalt color */
+      }
+      .road-ns {
+        /* North-South */
+        width: 100px;
+        height: 100%;
+        left: 50%;
+        transform: translateX(-50%);
+      }
+      .road-ew {
+        /* East-West */
+        width: 100%;
+        height: 100px;
+        top: 50%;
+        transform: translateY(-50%);
+      }
+      /* Dashed lines to represent lanes */
+      .road-ns::before {
+        content: "";
+        position: absolute;
+        width: 4px;
+        height: 100%;
+        background-image: linear-gradient(
+          to bottom,
+          #6b7280 70%,
+          transparent 30%
+        );
+        background-size: 100% 30px;
+        left: 50%;
+        transform: translateX(-50%);
+      }
+      .road-ew::after {
+        content: "";
+        position: absolute;
+        height: 4px;
+        width: 100%;
+        background-image: linear-gradient(
+          to right,
+          #6b7280 70%,
+          transparent 30%
+        );
+        background-size: 30px 100%;
+        top: 50%;
+        transform: translateY(-50%);
+      }
+
+      /* The traffic light housing */
+      .traffic-light {
+        position: absolute;
+        width: 30px;
+        height: 70px;
+        background-color: #111827;
+        border-radius: 8px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-around;
+        align-items: center;
+        padding: 5px;
+        border: 2px solid #4b5563;
+      }
+      /* The individual lights */
+      .light {
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background-color: #374151; /* Off state */
+      }
+      .light.red {
+        background-color: #ef4444;
+        box-shadow: 0 0 12px #ef4444;
+      }
+      .light.green {
+        background-color: #22c55e;
+        box-shadow: 0 0 12px #22c55e;
+      }
+
+      /* The car object */
+      .car {
+        position: absolute;
+        width: 25px;
+        height: 45px;
+        border-radius: 8px;
+        /* Using a CSS variable for color makes it easy to change from JS */
+        background-color: var(--car-color, #ef4444);
+        border: 1px solid black;
+        /* This transition makes the movement appear a bit smoother */
+        transition: transform 0.05s linear;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+
+    <!-- React and Babel are loaded from a CDN, no 'npm install' needed -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <script type="text/babel">
+      const { useState, useEffect } = React;
+
+      // --- React Components ---
+
+      const Car = ({ vehicle }) => {
+        const style = {
+          transform: `translate(${vehicle.x}px, ${vehicle.y}px)`,
+          "--car-color": vehicle.color, // Set CSS variable for the car's color
+        };
+        return <div className="car" style={style}></div>;
+      };
+
+      const TrafficLight = ({ orientation, status }) => {
+        // Place the lights at the corners of the intersection
+        const positionStyle = {
+          "ns-top": { top: "calc(50% - 110px)", left: "calc(50% + 55px)" },
+          "ew-left": { top: "calc(50% + 55px)", left: "calc(50% - 110px)" },
+        }[orientation];
+
+        return (
+          <div className="traffic-light" style={positionStyle}>
+            <div className={`light ${status === "red" ? "red" : ""}`}></div>
+            <div className="light"></div> {/* Yellow light, currently unused */}
+            <div className={`light ${status === "green" ? "green" : ""}`}></div>
+          </div>
+        );
+      };
+
+      // --- Main App Component ---
+      function App() {
+        // This state will hold all data from the backend
+        const [simState, setSimState] = useState({
+          vehicles: {},
+          trafficLights: {},
+        });
+
+        useEffect(() => {
+          // Connect to the Python WebSocket server
+          const ws = new WebSocket("ws://localhost:8000/ws");
+
+          ws.onopen = () => console.log("WebSocket Connected");
+          ws.onclose = () => console.log("WebSocket Disconnected");
+
+          // This function is called every time a new message is received from the server
+          ws.onmessage = (event) => {
+            try {
+              const newState = JSON.parse(event.data);
+              setSimState(newState); // Update the state, which triggers a re-render
+            } catch (error) {
+              console.error("Failed to parse message:", event.data);
+            }
+          };
+
+          // Cleanup: close the connection when the component is removed
+          return () => ws.close();
+        }, []); // The empty array [] means this effect runs only once on mount
+
+        return (
+          <div className="simulation-container">
+            <h1 className="text-3xl font-bold mb-4">
+              Basic Traffic Simulation
+            </h1>
+            <div className="simulation-area">
+              {/* Render the static road layout */}
+              <div className="road road-ns"></div>
+              <div className="road road-ew"></div>
+
+              {/* Render the traffic lights based on the current state */}
+              <TrafficLight
+                orientation="ns-top"
+                status={simState.trafficLights.northSouth}
+              />
+              <TrafficLight
+                orientation="ew-left"
+                status={simState.trafficLights.eastWest}
+              />
+
+              {/* Render each vehicle from the state */}
+              {Object.entries(simState.vehicles).map(([id, vehicle]) => (
+                <Car key={id} vehicle={vehicle} />
+              ))}
+            </div>
+            <p className="text-sm text-gray-400 mt-4">
+              The blue car moves on the green light. The backend controls all
+              logic.
+            </p>
+          </div>
+        );
+      }
+
+      const root = ReactDOM.createRoot(document.getElementById("root"));
+      root.render(<App />);
+    </script>
+  </body>
+</html>
